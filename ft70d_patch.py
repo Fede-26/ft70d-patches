@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply user-interface patches to the FT-70D main-CPU firmware, EXP v1.11.
+"""Apply user-interface patches to an FT-70D main-CPU image (EXP v1.11 or USA v1.11).
 
 This file contains only new code written for the patches, as H8SX machine code with the
 assembly text next to each instruction. It contains no bytes of the manufacturer's firmware:
@@ -9,27 +9,41 @@ Usage:
     python3 ft70d_patch.py --list
     python3 ft70d_patch.py --patches names        INPUT.bin OUTPUT.bin
     python3 ft70d_patch.py --patches names,rfsql  INPUT.bin OUTPUT.bin
+    python3 ft70d_patch.py --patches mars_mod      INPUT.bin OUTPUT.bin
 
-INPUT.bin is the decrypted EXP v1.11 main-CPU image, either the full 1 MiB file or the same
-file truncated after 0x073000 (trailing bytes must be 0xFF). The tool refuses any other input.
-OUTPUT.bin is written truncated to 0x073180 bytes, ready for a flashing tool that writes the
-user flash in boot mode. The tool prints the 32-bit sum the radio reports after flashing.
+INPUT.bin is a decrypted main-CPU image, either the full 1 MiB file or the same file with
+only a trailing 0xFF tail removed. names and rfsql require EXP v1.11; mars_mod requires USA
+v1.11. The tool refuses any other input. OUTPUT.bin is written truncated to 0x073180 for
+EXP (the first 128-byte boundary after the new code) and to 0x072B00 for USA (the first
+128-byte boundary after the stock image; mars_mod adds no bytes). It is ready for a flashing
+tool that writes the user flash in boot mode. The tool prints the 32-bit sum the radio
+reports after flashing.
 
-How each patch works is explained in the book "FT-70DE Internals", part "Patches".
+The EXP patches are explained in the book "FT-70DE Internals", part "Patches". mars_mod is
+described in README.md: the USA image places the same routine at a different address.
 """
 import argparse
 import hashlib
 import sys
 
 FLASH = 0x100000                    # user flash of the MCU, 1 MiB
-END = 0x073180                      # output length: first 128-byte boundary after the patches
-INPUT_SHA256 = "18d16a485a6cc5a7f6e00a666664da01f50e4f1c11ca3cbeeb5058dd47023089"
 
-# Expected results, per combination: SHA-256 of OUTPUT.bin, and the 32-bit sum of all bytes of
-# the 1 MiB user flash after programming it (unprogrammed bytes read 0xFF).
+# sha256 of the full 1 MiB image -> (id, label, first unused byte, output length).
+# EXP's output length is the first 128-byte boundary after the new code. USA's is the
+# first 128-byte boundary after the stock image, because mars_mod adds no bytes.
+IMAGES = {
+    "18d16a485a6cc5a7f6e00a666664da01f50e4f1c11ca3cbeeb5058dd47023089":
+        ("exp", "EXP v1.11", 0x072D8E, 0x073180),
+    "ab078a8e665069da1ed44ffea522560ab935eb5d4d573534af386447747f0dc4":
+        ("usa", "USA v1.11", 0x072AB6, 0x072B00),
+}
+
+# Expected results, per image and combination: SHA-256 of OUTPUT.bin, and the 32-bit sum of
+# all bytes of the 1 MiB user flash after programming it (unprogrammed bytes read 0xFF).
 EXPECTED = {
-    ("names",): ("66040928ce988f00cefadef6c55d793dc0dda6bed510315d3e99bad14341ee2c", 0x0B16E041),
-    ("names", "rfsql"): ("878293e8f30222886bf5121f8f5874550c2c3921a7c386e605d13b858abeabd6", 0x0B16CFC6),
+    ("exp", ("names",)): ("66040928ce988f00cefadef6c55d793dc0dda6bed510315d3e99bad14341ee2c", 0x0B16E041),
+    ("exp", ("names", "rfsql")): ("878293e8f30222886bf5121f8f5874550c2c3921a7c386e605d13b858abeabd6", 0x0B16CFC6),
+    ("usa", ("mars_mod",)): ("797b1f827ba6c7fb0d9c0d6994abc9ced584450d945f2e440fdf7f1cb2226e1b", 0x0B1C60F9),
 }
 
 BRANCH = {"bra": 0x40, "bhi": 0x42, "bls": 0x43, "bcc": 0x44, "bcs": 0x45, "bne": 0x46, "beq": 0x47}
@@ -263,60 +277,89 @@ def patch_rfsql():
     ]
 
 
+# ---------------------------------------------------------------- patch "mars_mod" -----------
+# USA v1.11. The debounce at 0x00CED2 samples PORTD bit 3 (the SELECT strap) twice and
+# returns that bit in r5l. bst copies the sampled bit; bist copies its opposite. Changing
+# both copies leaves the comparison intact, so every return carries the inverted bit and
+# the same Z flag as before. The EXP image has this routine at 0x00CEC4, so the address
+# is not the one in the book. Nothing is relocated, and the patch writes no RAM and no
+# EEPROM. Startup compares a stable result with the value stored at 0xFF8011 and, on a
+# mismatch, jumps to the EEPROM re-initialization at 0x00CCEE.
+
+def patch_mars_mod():
+    """[(address, new bytes, description)] for the inverted SELECT read."""
+    return [
+        (0x00CED8, bytes.fromhex("678d"), "bist #0,r5l (was: bst #0,r5l)"),
+        (0x00CEE0, bytes.fromhex("6785"), "bist #0,r5h (was: bst #0,r5h)"),
+    ]
+
+
 PATCHES = {
-    "names": ("long memory names scroll on the display", patch_names),
-    "rfsql": ("[F]+[GM] opens RF SQL; fixed noise-squelch hysteresis (needs names)", patch_rfsql),
+    "exp": {
+        "names": ("long memory names scroll on the display", patch_names),
+        "rfsql": ("[F]+[GM] opens RF SQL; fixed noise-squelch hysteresis (needs names)", patch_rfsql),
+    },
+    "usa": {
+        "mars_mod": ("the SELECT strap is read inverted (USA v1.11)", patch_mars_mod),
+    },
 }
 
 
 def load_input(path):
     data = open(path, "rb").read()
-    if len(data) > FLASH or any(b != 0xFF for b in data[0x072D8E:]):
-        raise SystemExit("input: not a truncated or full EXP v1.11 image (size or tail)")
+    if len(data) > FLASH:
+        raise SystemExit("input: longer than the 1 MiB user flash")
     full = data + b"\xff" * (FLASH - len(data))
-    if hashlib.sha256(full).hexdigest() != INPUT_SHA256:
-        raise SystemExit("input: SHA-256 does not match the decrypted EXP v1.11 main-CPU image")
-    return bytearray(full)
+    found = IMAGES.get(hashlib.sha256(full).hexdigest())
+    if not found:
+        raise SystemExit("input: SHA-256 does not match the decrypted EXP v1.11 or USA v1.11 image")
+    image_id, label, free, end = found
+    if any(b != 0xFF for b in data[free:]):
+        raise SystemExit("input: not a truncated or full %s image (tail)" % label)
+    return image_id, label, free, end, bytearray(full)
 
 
-def apply(img, chosen):
+def apply(img, image_id, chosen, free, end):
     used = set()
     for name in chosen:
-        for addr, new, desc in PATCHES[name][1]():
+        for addr, new, desc in PATCHES[image_id][name][1]():
             span = set(range(addr, addr + len(new)))
             if span & used:
                 raise SystemExit("patches overlap at 0x%06X" % addr)
-            if addr >= 0x072D8E and any(b != 0xFF for b in img[addr:addr + len(new)]):
+            if addr >= free and any(b != 0xFF for b in img[addr:addr + len(new)]):
                 raise SystemExit("free flash at 0x%06X is not empty" % addr)
             used |= span
             img[addr:addr + len(new)] = new
             print("  0x%06X  %3d bytes  %s" % (addr, len(new), desc))
-    if any(b != 0xFF for b in img[END:]):
-        raise SystemExit("patched image extends past 0x%06X" % END)
+    if any(b != 0xFF for b in img[end:]):
+        raise SystemExit("patched image extends past 0x%06X" % end)
     return bytes(img)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--list", action="store_true", help="list the patches and exit")
-    ap.add_argument("--patches", help="comma-separated: names | names,rfsql")
+    ap.add_argument("--patches", help="comma-separated: names | names,rfsql | mars_mod")
     ap.add_argument("input", nargs="?")
     ap.add_argument("output", nargs="?")
     a = ap.parse_args()
     if a.list:
-        for k, (desc, _) in PATCHES.items():
-            print("%-6s %s" % (k, desc))
+        for image_id, patches in PATCHES.items():
+            print(image_id.upper())
+            for k, (desc, _) in patches.items():
+                print("  %-6s %s" % (k, desc))
         return
     if not (a.patches and a.input and a.output):
         ap.error("--patches, INPUT and OUTPUT are required")
     chosen = tuple(p.strip() for p in a.patches.split(","))
-    if chosen not in EXPECTED:
-        raise SystemExit("supported combinations: %s" % ", ".join(",".join(k) for k in EXPECTED))
-    img = load_input(a.input)
-    print("input: EXP v1.11, SHA-256 verified")
-    full = apply(img, chosen)
-    out = full[:END]
-    sha, flash_sum = EXPECTED[chosen]
+    image_id, label, free, end, img = load_input(a.input)
+    if (image_id, chosen) not in EXPECTED:
+        accepted = ", ".join(",".join(k) for img_id, k in EXPECTED if img_id == image_id)
+        raise SystemExit("%s accepts: %s" % (label, accepted))
+    print("input: %s, SHA-256 verified" % label)
+    full = apply(img, image_id, chosen, free, end)
+    out = full[:end]
+    sha, flash_sum = EXPECTED[(image_id, chosen)]
     if hashlib.sha256(out).hexdigest() != sha:
         raise SystemExit("output: SHA-256 differs from the expected result; nothing written")
     assert (sum(full) & 0xFFFFFFFF) == flash_sum
