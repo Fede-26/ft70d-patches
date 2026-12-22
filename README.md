@@ -1,13 +1,16 @@
 # FT-70D firmware patches
 
-User-interface patches for the main-CPU firmware of the Yaesu FT-70D family (FT-70DE / FT-70DR),
-**EXP image, version 1.11**. They are applied by a small script to an image that the user
-obtains from the official updater; this repository contains no manufacturer firmware.
+User-interface patches for the main-CPU firmware of the Yaesu FT-70D family (FT-70DE / FT-70DR).
+They are applied by a small script to an image that the user obtains from the official updater;
+this repository contains no manufacturer firmware. `names` and `rfsql` apply to the **EXP image,
+version 1.11**. `mars_mod` applies to the **USA image, version 1.11**, which is a different
+compilation: the same routine does not stand at the same address.
 
-| patch | what it changes |
-|---|---|
-| `names` | memory names longer than six characters scroll on the display, up to the 16 characters the memory record holds |
-| `names,rfsql` | the above, plus: [F] then [GM] opens the RF SQL setting, and the noise squelch gets a fixed hysteresis of 8 A/D counts instead of the calibration value |
+| patch | image | what it changes |
+|---|---|---|
+| `names` | EXP v1.11 | memory names longer than six characters scroll on the display, up to the 16 characters the memory record holds |
+| `names,rfsql` | EXP v1.11 | the above, plus: [F] then [GM] opens the RF SQL setting, and the noise squelch gets a fixed hysteresis of 8 A/D counts instead of the calibration value |
+| `mars_mod` | USA v1.11 | the SELECT strap (PORTD bit 3) is read inverted by the debounce at `0x00CED2` |
 
 Two more scripts work on the codeplug (a CHIRP `.img` file), not on the firmware:
 
@@ -16,8 +19,9 @@ Two more scripts work on the codeplug (a CHIRP `.img` file), not on the firmware
 - `timed_vol.py` enables a timed VOL mode that the stock firmware already contains, by changing
   one bit. CHIRP can now do the same (see [Timed VOL](#timed-vol-codeplug-only)).
 
-How each patch works (hooks, new code, RAM cells, what was verified) is explained in the book
+How the EXP patches work (hooks, new code, RAM cells, what was verified) is explained in the book
 **FT-70DE Internals**, part *Patches*: <https://fede-26.github.io/ft70de-internals/patches/>.
+`mars_mod` is described below; it is not in the book, whose addresses are for the EXP image.
 
 ## Disclaimer
 
@@ -31,37 +35,45 @@ modified radio.
 ## Requirements
 
 - Python 3 (standard library only).
-- The decrypted main-CPU image **EXP v1.11** (1,048,576 bytes, SHA-256
-  `18d16a485a6cc5a7f6e00a666664da01f50e4f1c11ca3cbeeb5058dd47023089`). It can be extracted
-  from the official updater with the open-source tool
-  [porkchop](https://github.com/landaire/porkchop). The image is not distributed here.
+- The decrypted main-CPU image the chosen patch requires. Either can be extracted from its
+  official updater with the open-source tool [porkchop](https://github.com/landaire/porkchop).
+  Neither image is distributed here.
+  - **EXP v1.11** for `names` and `rfsql` (1,048,576 bytes, SHA-256
+    `18d16a485a6cc5a7f6e00a666664da01f50e4f1c11ca3cbeeb5058dd47023089`).
+  - **USA v1.11** for `mars_mod` (1,048,576 bytes, SHA-256
+    `ab078a8e665069da1ed44ffea522560ab935eb5d4d573534af386447747f0dc4`).
 - A tool that writes a plain image to the radio in boot mode (program switch), for example
   [radio_tool](https://github.com/v0l/radio_tool). See the book's page
   [Flashing and recovery](https://fede-26.github.io/ft70de-internals/image/flashing/).
 
-Other versions and the USA image are different compilations: the script refuses them.
+Other versions, and the JPN image, are different compilations: the script refuses them.
+USA v1.11 is accepted only for `mars_mod`.
 
 ## Use
 
 ```sh
 python3 ft70d_patch.py --list
 python3 ft70d_patch.py --patches names,rfsql decrypted.bin patched.bin
+python3 ft70d_patch.py --patches mars_mod      decrypted.bin patched.bin
 ```
 
 The script:
 
 1. checks the SHA-256 of the input (the full 1 MiB image, or the same image truncated with
    only `0xFF` removed);
-2. checks that the free flash used by the new code is empty, and that no two patches overlap;
-3. writes the hooks and the new code;
+2. checks that the free flash used by any new code is empty, and that no two patches overlap;
+3. writes the hooks and the new code (`mars_mod` instead replaces two instructions in place);
 4. compares the result with the expected SHA-256 and writes nothing if it differs;
-5. writes the output truncated to `0x073180` bytes (the first 128-byte boundary after the new
-   code) and prints the 32-bit sum the radio must report after programming.
+5. writes the output truncated to that image's boundary and prints the 32-bit sum the radio
+   must report after programming. EXP ends at `0x073180` (the first 128-byte boundary after
+   the new code). USA ends at `0x072B00` (the first 128-byte boundary after the stock image;
+   `mars_mod` adds no bytes).
 
-| combination | output SHA-256 | sum reported by the radio |
-|---|---|---|
-| `names` | `66040928ce988f00cefadef6c55d793dc0dda6bed510315d3e99bad14341ee2c` | `0x0B16E041` |
-| `names,rfsql` | `878293e8f30222886bf5121f8f5874550c2c3921a7c386e605d13b858abeabd6` | `0x0B16CFC6` |
+| combination | image | output SHA-256 | sum reported by the radio |
+|---|---|---|---|
+| `names` | EXP v1.11 | `66040928ce988f00cefadef6c55d793dc0dda6bed510315d3e99bad14341ee2c` | `0x0B16E041` |
+| `names,rfsql` | EXP v1.11 | `878293e8f30222886bf5121f8f5874550c2c3921a7c386e605d13b858abeabd6` | `0x0B16CFC6` |
+| `mars_mod` | USA v1.11 | `797b1f827ba6c7fb0d9c0d6994abc9ced584450d945f2e440fdf7f1cb2226e1b` | `0x0B1C60F9` |
 
 The sum is that of the whole 1 MiB user flash, including the erased tail. Some versions of the
 flashing tool compute a different expected value and report a mismatch for any file shorter
@@ -106,12 +118,47 @@ with CHIRP or on the radio first.
 long name (in versions from 8 December 2026). Without the `names` patch the radio shows only
 the first six characters.
 
+## mars_mod (USA v1.11)
+
+The routine at `0x00CED2` samples PORTD bit 3, the SELECT strap, twice and returns that bit
+in `r5l`. `mars_mod` replaces both `bst` with `bist`:
+
+```
+00ced2  mov.b  #0, r5l
+00ced4  bld    #3, @0x4c:8
+00ced8  bist   #0, r5l      ; was bst;  0xCED9  0x0D -> 0x8D
+00ceda  mov.b  #0, r5h
+00cedc  bld    #3, @0x4c:8
+00cee0  bist   #0, r5h      ; was bst;  0xCEE1  0x05 -> 0x85
+00cee2  cmp.b  r5l, r5h
+00cee4  bne    0xceea       ; the two samples disagreed
+00cee6  dec.b  r3l
+00cee8  bne    0xcedc       ; they agreed: sample again
+00ceea  rts                 ; r5l bit 0 is the opposite of the pin
+```
+
+Both samples are inverted, so they still compare equal when the pin is stable, and the Z flag
+on return is the one the callers already test. The routine is not moved. In the EXP image the
+same instructions stand at `0x00CEC4`, and that address is a different function in the USA
+image. The patch is checked against the USA SHA-256 and is refused for EXP.
+
+On startup a stable result is compared with the SELECT value stored at `0xFF8011`. A mismatch
+jumps to `0x00CCEE`, the full EEPROM re-initialization. The calibration in that EEPROM belongs
+to the individual radio and is not in the firmware file: flashing the main CPU does not restore
+it. Save a clone first, and expect an all-reset when the inverted reading does not match the
+stored value. The patch writes neither the EEPROM nor a transmit path. The strap is one of the
+inputs from which the firmware chooses the receive and transmit limits, so inverting it can
+affect type approval.
+
 ## Before flashing
 
 - **Save the codeplug** with a clone read (CHIRP or similar). An update can trigger an
-  all-reset.
+  all-reset. With `mars_mod`, a stored SELECT value that no longer matches the debounced strap
+  takes the re-initialization at `0x00CCEE`.
 - The patches do not touch the EEPROM, the calibration or any transmit path. The calibration
   is not part of the clone and cannot be restored if lost; nothing in this procedure writes it.
+  The stock firmware may still erase the EEPROM itself when `mars_mod` makes the strap disagree
+  with the stored value.
 - Flash the **unmodified official image** at least once first, with the same tool and the same
   procedure, so that the procedure itself is known to work on the radio.
 - The boot ROM is in mask ROM and is selected by the program switch: a failed or wrong flash
@@ -150,14 +197,18 @@ later with a tool that does not preserve this byte turns the mode off again.
 
 ## What was verified
 
-For each patch the new instructions were decoded back by GNU objdump and checked against the
-instruction-set manual, the hooks were checked for branches from elsewhere into the replaced
-bytes, and the new code was executed on a model of the CPU against the original routines
-(identical results whenever nothing has to change). Both combinations were flashed on a radio:
-long names scroll, and [F]+[GM] opens RF SQL. Not yet observed on a radio: the effect of the
-hysteresis with a weak, noisy signal, and how the RF SQL item opened by [F]+[GM] is best
+For `names` and `rfsql` the new instructions were decoded back by GNU objdump and checked
+against the instruction-set manual, the hooks were checked for branches from elsewhere into
+the replaced bytes, and the new code was executed on a model of the CPU against the original
+routines (identical results whenever nothing has to change). Both combinations were flashed on
+a radio: long names scroll, and [F]+[GM] opens RF SQL. Not yet observed on a radio: the effect
+of the hysteresis with a weak, noisy signal, and how the RF SQL item opened by [F]+[GM] is best
 closed. The timed VOL copy was uploaded to a radio and the mode works as described. Details
 and limits are in the book.
+
+`mars_mod` changes two bytes inside the existing instructions, so no address moves and the two
+samples stay comparable. The patched routine decodes as the `bist` pair above, and the output
+hash is the one in the table. It has not been flashed on a radio.
 
 `long_names.py` was tested on images read from a radio: only the name fields and the checksum
 change, and wrong input is refused. Names of 16 characters stored in the same form were
