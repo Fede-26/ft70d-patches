@@ -9,9 +9,12 @@ obtains from the official updater; this repository contains no manufacturer firm
 | `names` | memory names longer than six characters scroll on the display, up to the 16 characters the memory record holds |
 | `names,rfsql` | the above, plus: [F] then [GM] opens the RF SQL setting, and the noise squelch gets a fixed hysteresis of 8 A/D counts instead of the calibration value |
 
-One more change is not a firmware patch at all: `timed_vol.py` enables a timed VOL mode that
-the stock firmware already contains, by changing one bit of the codeplug (see
-[Timed VOL](#timed-vol-codeplug-only) below).
+Two more scripts work on the codeplug (a CHIRP `.img` file), not on the firmware:
+
+- `long_names.py` writes memory names of up to 16 characters, which the `names` patch needs
+  (see [Long names](#long-names));
+- `timed_vol.py` enables a timed VOL mode that the stock firmware already contains, by changing
+  one bit. CHIRP can now do the same (see [Timed VOL](#timed-vol-codeplug-only)).
 
 How each patch works (hooks, new code, RAM cells, what was verified) is explained in the book
 **FT-70DE Internals**, part *Patches*: <https://fede-26.github.io/ft70de-internals/patches/>.
@@ -64,14 +67,44 @@ The sum is that of the whole 1 MiB user flash, including the erased tail. Some v
 flashing tool compute a different expected value and report a mismatch for any file shorter
 than the flash; compare the radio's reply with the table above.
 
-## Long names need a codeplug tool that writes 16 characters
+## Long names
 
 The memory record holds 16 characters, but the radio's own name editor stops at six, and
-**CHIRP does not support 16-character names yet**: its FT-70D driver exposes six characters
-and treats the other ten as unknown bytes. To use the `names` patch, the names have to be
-written into the codeplug by a tool that fills all 16 characters. Contributions to CHIRP's
-driver that add 16-character names are welcome; what the firmware expects is documented in the
-book (memory record, character set, characters the display can show).
+**CHIRP does not support 16-character names yet**: its FT-70D driver shows and edits six.
+`long_names.py` writes all 16 into a CHIRP image. The memories must already exist: create them
+with CHIRP or on the radio first.
+
+1. In CHIRP, **download from the radio** and save the image (`READ.img`). Keep this file as a
+   backup.
+2. Export the current names, and edit the `name` column with a text editor or a spreadsheet:
+
+   ```sh
+   python3 long_names.py READ.img --export names.csv
+   ```
+
+   ```csv
+   memory,name
+   1,"CALL VHF 145,500"
+   2,CORNIZZOLO
+   ```
+
+   The columns must be separated by a comma, and a name that contains a comma must be in double
+   quotes. Memories that are not listed keep their name; an empty name clears it.
+3. Write the names into a copy of the image:
+
+   ```sh
+   python3 long_names.py READ.img --names names.csv LONG.img
+   ```
+
+   Names are converted to uppercase, because the display has no lowercase letters. The allowed
+   characters are `A`-`Z`, `0`-`9`, space and `$ % * + , - / : < = > ? @ [ \ ] _`; the display
+   shows nothing for the others. If any row is wrong, the script lists the problems and writes
+   nothing. Only the names and the clone checksum change; `READ.img` is not modified.
+4. Open `LONG.img` in CHIRP and **upload it to the radio**.
+
+**Renaming a memory in CHIRP cuts its name to six characters.** Other edits in CHIRP keep the
+long name (in versions from 8 December 2026). Without the `names` patch the radio shows only
+the first six characters.
 
 ## Before flashing
 
@@ -90,6 +123,12 @@ The stock firmware has a timed volume mode: with bit 7 of EEPROM `0x0622` set, p
 releasing VOL makes the dial control the volume, with VOL shown on the display, until 3 s pass
 without a dial step. No menu item changes that bit, but the byte is part of the clone image
 (offset `0x4EC` of a CHIRP `.img`). The firmware is not modified.
+
+**With CHIRP from 8 December 2026 or later** ([pull request 1782](https://github.com/kk7ds/chirp/pull/1782)),
+the mode is the *Timed VOL key* setting of the FT-70D: download from the radio, enable it, upload.
+The script is not needed.
+
+With an older CHIRP, use the script:
 
 1. In CHIRP, **download from the radio** and save the image (`READ.img`). Do not change
    anything in it.
@@ -119,6 +158,10 @@ long names scroll, and [F]+[GM] opens RF SQL. Not yet observed on a radio: the e
 hysteresis with a weak, noisy signal, and how the RF SQL item opened by [F]+[GM] is best
 closed. The timed VOL copy was uploaded to a radio and the mode works as described. Details
 and limits are in the book.
+
+`long_names.py` was tested on images read from a radio: only the name fields and the checksum
+change, and wrong input is refused. Names of 16 characters stored in the same form were
+uploaded to a radio and are shown; an image written by this script has not been uploaded yet.
 
 ## Licence
 
